@@ -1,0 +1,59 @@
+name: fir
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang: bsv
+identity:
+  slug: fir-xirang-bsv
+  display_name: Programmable FIR and Biquad IIR Filter
+  summary: Multi-tap reloadable signed FIR filter with optional Direct-Form-I biquad IIR feedback stage.
+  category: dsp
+  subcategories:
+  - fir
+  - filter
+  ip_family: fir
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 8
+    dw: 32
+  irq:
+  - name: irq
+    kind: level
+params:
+  taps:
+    type: int
+    default: 8
+    range: [4, 16]
+features:
+  iir:
+    type: bool
+    default: true
+    desc: Enable biquad IIR feedback tap scaled by >>8
+test:
+  unused:
+  - coeff_wr_wr
+  - coeff_wr_wr_val
+  - smp_in_wr
+  - smp_in_wr_val
+  extra:
+  - taps: 4
+    iir: false
+  - taps: 16
+    iir: true
+emit:
+- kind: bsv
+  package: Fir
+  module: mkFir
+  config_type: FirCfg
+  interface: FirIfc
+  ctrl: regs
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1
