@@ -2,7 +2,7 @@ name: fir
 version: 0.1.0
 spec: '0.3'
 kind: ip
-lang: bsv
+lang: bh
 identity:
   slug: fir-xirang-bsv
   display_name: Programmable FIR and Biquad IIR Filter

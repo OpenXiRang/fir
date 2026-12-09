@@ -1,0 +1,97 @@
+package Fir(
+  FirCfg(..),
+  FirIfc(..),
+  mkFir
+) where
+
+import qualified Vector
+import qualified List
+import ConfigReg
+import RegIf
+import FirRegs
+
+struct FirCfg =
+  iir :: Bool
+
+interface (FirIfc :: # -> # -> # -> *) aw dw taps =
+  regs :: RegIf aw dw
+  irq  :: Bool {-# always_ready #-}
+
+firMac :: Vector.Vector n (Int 32) -> Vector.Vector n (Int 32) -> Int 32
+firMac xs cs = Vector.foldl (+) 0 (Vector.zipWith (*) xs cs)
+
+mkCRegPair :: (IsModule m c, Bits a sa) => a -> m (Reg a, Reg a)
+mkCRegPair v = do
+  arr :: Array (Reg a) <- mkCReg 2 v
+  return (primSelectFn noPosition arr 0, primSelectFn noPosition arr 1)
+
+mkFir :: (IsModule m c, Mul (TDiv dw 8) 8 dw, Add _a 8 aw, Add _w0 32 dw) =>
+         FirCfg -> m (FirIfc aw dw taps)
+mkFir cfg =
+  module
+    r :: FirRegsIfc aw dw <- liftModule mkFirRegs
+
+    let nTaps :: Integer = valueOf taps
+        nt16 :: Bit 16 = fromInteger nTaps
+
+    coef  :: Vector.Vector taps (Reg (Int 32)) <- Vector.replicateM (mkConfigReg 0)
+    delay :: Vector.Vector taps (Reg (Int 32)) <- Vector.replicateM (mkConfigReg 0)
+    yR    :: Reg (Int 32) <- mkConfigReg 0
+    cntR  :: Reg (Bit 8)  <- mkConfigReg 0
+    doneR :: Reg Bool     <- mkConfigReg False
+
+    (smpP0, smpP1) <- mkCRegPair False
+    (smpV0, smpV1) <- mkCRegPair (0 :: Int 32)
+
+    let rf :: RegIf aw dw =
+          interface RegIf
+            access req = do
+              let a :: Bit 8 = truncate req.addr
+              if req.write && r.ctrl[0:0] == 1 then action
+                let v :: Bit 32 = truncate req.wdata
+                if a == 0x08 then
+                  List.joinActions (List.map (\ i ->
+                    if r.tap_idx == fromInteger i then ((Vector.!!) coef i) := unpack v else noAction)
+                    (List.upto 0 (nTaps - 1)))
+                else if a == 0x0C then action
+                  smpP1 := True
+                  smpV1 := unpack v
+                else noAction
+              else noAction
+              r.regs.access req
+
+    rules
+      {-# ASSERT fire when enabled #-}
+      {-# ASSERT no implicit conditions #-}
+      "drive_regs": when True ==> action
+        r.arch_id_in 0x06000072
+        r.cap_in ((0 :: Bit 15) ++ pack cfg.iir ++ nt16)
+        r.version_in 0x00010000
+        r.y_out_in (pack yR)
+        r.sts_in ((0 :: Bit 16) ++ cntR ++ (0 :: Bit 7) ++ pack doneR)
+
+      "step_fir": when True ==> action
+        if r.ctrl[3:3] == 1 then action
+          List.joinActions (List.map (\ i -> ((Vector.!!) delay i) := 0) (List.upto 0 (nTaps - 1)))
+          yR    := 0
+          cntR  := 0
+          doneR := False
+        else if smpP0 then action
+          smpP0 := False
+          let x0 :: Int 32 = smpV0
+              tapsVec :: Vector.Vector taps (Int 32) =
+                Vector.genWith (\ i -> if i == 0 then x0 else readReg ((Vector.!!) delay (i - 1)))
+              coefVec :: Vector.Vector taps (Int 32) = Vector.map readReg coef
+              firAcc :: Int 32 = firMac tapsVec coefVec
+              a1 :: Int 32 = unpack r.iir_a1
+              iirTerm :: Int 32 = if cfg.iir && r.ctrl[2:2] == 1 then (yR * a1) >> 8 else 0
+              acc :: Int 32 = firAcc + iirTerm
+          List.joinActions (List.map (\ i -> ((Vector.!!) delay i) := (Vector.!!) tapsVec i) (List.upto 0 (nTaps - 1)))
+          yR    := acc
+          cntR  := cntR + 1
+          doneR := True
+        else noAction
+
+    interface
+      regs = rf
+      irq  = doneR && r.ctrl[1:1] == 1
